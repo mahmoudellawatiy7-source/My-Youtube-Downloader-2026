@@ -19,7 +19,6 @@ st.title("📥 منصة تحميل وتقصيص مقاطع الفيديو")
 st.markdown("### **إعداد وتطوير: البروف دكتور محمود اللواتي**")
 st.markdown("---")
 
-# التأكد من وجود المجلدات المؤقتة
 WORKDIR = 'yt_web_work'
 if not os.path.exists(WORKDIR):
     os.makedirs(WORKDIR, exist_ok=True)
@@ -34,11 +33,9 @@ AUDIO_CODEC_MAP = {
     'm4a':  ['-vn', '-acodec', 'aac', '-b:a', '192k'],
 }
 
-# دالة تنظيف أسماء الملفات
 def sanitize_filename(name):
     return re.sub(r'[\\/*?:"<>|]', '_', name).strip()
 
-# تحليل صيغ الوقت
 def parse_time(raw):
     raw = str(raw).strip()
     if re.match(r'^\d{1,2}:\d{2}(:\d{2})?$', raw):
@@ -50,8 +47,16 @@ def to_sec(t):
     h, m, s = map(int, t.split(':'))
     return h * 3600 + m * 60 + s
 
-def run_quiet(cmd):
-    return subprocess.run(cmd, capture_output=True, text=True)
+# تم التعديل هنا: إضافة مهلة زمنية (Timeout) لمنع التهنيج
+def run_quiet(cmd, timeout_sec=20):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        class TimeoutResult:
+            returncode = 124
+            stdout = ""
+            stderr = "انتهى وقت الاتصال (Timeout) - خوادم يوتيوب ترفض الاتصال بهذا السيرفر."
+        return TimeoutResult()
 
 def quality_format_chain(requested_quality):
     if requested_quality == "أعلى جودة متاحة" or not requested_quality:
@@ -62,7 +67,6 @@ def quality_format_chain(requested_quality):
     chain_parts.append('best')
     return '/'.join(chain_parts)
 
-# --- نموذج المدخلات الرقمية ---
 video_url = st.text_input("🔗 أدخل رابط الفيديو أو قائمة التشغيل (YouTube URL):")
 
 col1, col2 = st.columns(2)
@@ -82,42 +86,44 @@ with col4:
 subtitles = st.checkbox("ℹ️ تحميل الترجمة المرفقة")
 sub_langs = st.text_input("🌐 رموز اللغات (مثل en,ar):", value="en,ar", disabled=not subtitles)
 
-# --- تنفيذ العمليات ---
 if st.button("🚀 البدء في معالجة وتحميل الملف"):
     if not video_url:
         st.error("يرجى إدخال رابط صالح أولاً.")
     else:
-        with st.spinner("جاري الاتصال بالسيرفر وجلب بيانات الفيديو..."):
-            # جلب معلومات الفيديو الأساسية تنفذ عبر أداة النظام
-            meta_cmd = ['yt-dlp', '-J', '--flat-playlist', video_url]
-            res = run_quiet(meta_cmd)
+        with st.spinner("جاري الاتصال بالسيرفر وجلب بيانات الفيديو (يستغرق كحد أقصى 20 ثانية)..."):
+            
+            # تم التعديل هنا: إضافة أوامر لتسريع الشبكة وتجنب التهنيج
+            meta_cmd = [sys.executable, '-m', 'yt_dlp', '--socket-timeout', '10', '--no-warnings', '-J', '--flat-playlist', video_url]
+            res = run_quiet(meta_cmd, timeout_sec=25)
             
             if res.returncode != 0:
-                st.error("عذراً، فشل النظام في قراءة الرابط. تحقق من صحته.")
+                st.error("❌ عذراً، فشل النظام في قراءة الرابط.")
+                st.warning("توضيح: هذا يحدث غالباً بسبب قيام (يوتيوب) بحظر السيرفر السحابي الحالي، أو أن الرابط غير صحيح.")
+                with st.expander("تفاصيل الخطأ التقني (للمطور)"):
+                    st.code(res.stderr)
             else:
                 meta_data = json.loads(res.stdout)
                 title = sanitize_filename(meta_data.get('title', 'downloaded_media'))
                 
                 st.info(f"🎬 تم العثور على: {title}")
                 
-                # مسار الملف المؤقت
                 output_ext = 'mp3' if audio_only else 'mp4'
                 temp_output = os.path.join(WORKDIR, f"temp_{title}.{output_ext}")
                 final_output = os.path.join(WORKDIR, f"{title}.{output_ext}")
                 
-                # بناء أمر التحميل
                 dl_fmt = 'bestaudio/best' if audio_only else quality_format_chain(quality_selection)
-                dl_cmd = ['yt-dlp', '-f', dl_fmt, '-o', temp_output, '--no-playlist', video_url]
+                
+                dl_cmd = [sys.executable, '-m', 'yt_dlp', '--socket-timeout', '15', '-f', dl_fmt, '-o', temp_output, '--no-playlist', video_url]
                 
                 if not audio_only:
                     dl_cmd.extend(['--merge-output-format', 'mp4'])
                 
-                download_res = run_quiet(dl_cmd)
+                st.text("جاري التحميل... يرجى الانتظار.")
+                download_res = run_quiet(dl_cmd, timeout_sec=300) # مهلة 5 دقائق للتحميل
                 
                 if os.path.exists(temp_output):
-                    # التحقق من إعدادات القص
                     if start_time != "0" or end_time != "0":
-                        st.text("جاري قص المقطع المحدد وتعديل الأبعاد الزرمنية...")
+                        st.text("جاري قص المقطع المحدد وتعديل الأبعاد الزمنية...")
                         st_str = parse_time(start_time)
                         
                         if end_time == "-1" or end_time == "0":
@@ -126,11 +132,10 @@ if st.button("🚀 البدء في معالجة وتحميل الملف"):
                             en_str = parse_time(end_time)
                             cut_cmd = ['ffmpeg', '-y', '-ss', st_str, '-to', en_str, '-i', temp_output, '-c', 'copy', final_output]
                         
-                        run_quiet(cut_cmd)
+                        run_quiet(cut_cmd, timeout_sec=120)
                     else:
                         os.rename(temp_output, final_output)
                     
-                    # إتاحة الملف للتحميل للمستخدم
                     if os.path.exists(final_output):
                         st.success("✨ تمت العملية بنجاح! الملف جاهز للتحميل الآن.")
                         with open(final_output, "rb") as file:
@@ -141,8 +146,9 @@ if st.button("🚀 البدء في معالجة وتحميل الملف"):
                                 mime=f"video/{output_ext}" if not audio_only else f"audio/{output_ext}"
                             )
                         
-                        # تنظيف الكاش
                         shutil.rmtree(WORKDIR, ignore_errors=True)
                         os.makedirs(WORKDIR, exist_ok=True)
                 else:
-                    st.error("حدث خطأ أثناء معالجة أو دمج ملفات الفيديو المرجوة.")
+                    st.error("❌ حدث خطأ أثناء التحميل.")
+                    with st.expander("تفاصيل الخطأ"):
+                        st.code(download_res.stderr)
